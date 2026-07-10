@@ -9,6 +9,7 @@ import type {
   ChatMessage, 
   BudgetConfig
 } from '../types';
+import { dbService } from '../services/databaseService';
 
 interface AppContextType {
   user: UserProfile | null;
@@ -262,63 +263,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ],
       expenses: []
     };
-    setGroups(prev => {
-      const updated = [...prev, newGroup];
-      saveItem('unifi_groups', updated);
-      return updated;
-    });
+    
+    // Save locally and queue server sync
+    dbService.createGroupRemote(newGroup);
 
-    const globalReg = JSON.parse(localStorage.getItem('unifi_global_registry') || '[]');
-    globalReg.push(newGroup);
-    localStorage.setItem('unifi_global_registry', JSON.stringify(globalReg));
-
+    setGroups(prev => [...prev, newGroup]);
     addNotification('Group Created', `New sharing group "${name}" initialized with invite code ${inviteCode}. Ready to split bills!`, 'payment');
   };
 
   const joinGroupWithCode = async (code: string): Promise<boolean> => {
+    if (!user) return false;
     const cleanCode = code.trim().toUpperCase();
-    const globalReg: Group[] = JSON.parse(localStorage.getItem('unifi_global_registry') || '[]');
     
-    const targetGroup = globalReg.find(g => g.inviteCode === cleanCode);
-    if (!targetGroup) return false;
-
-    const alreadyMember = targetGroup.members.some(m => m.id === 'me' || m.email === user?.email);
-    let updatedGroup = { ...targetGroup };
+    const newMember = {
+      id: 'me',
+      name: user.name,
+      email: user.email
+    };
     
-    if (!alreadyMember && user) {
-      const newMember = {
-        id: 'me',
-        name: user.name,
-        email: user.email
-      };
-      
-      const matchIndex = updatedGroup.members.findIndex(
-        m => m.name.toLowerCase() === user.name.toLowerCase() || m.email.toLowerCase() === user.email.toLowerCase()
-      );
-      
-      if (matchIndex !== -1) {
-        updatedGroup.members[matchIndex] = {
-          ...updatedGroup.members[matchIndex],
-          id: 'me',
-          email: user.email
-        };
-      } else {
-        updatedGroup.members.push(newMember);
-      }
+    try {
+      const targetGroup = await dbService.joinGroupRemote(cleanCode, newMember);
+      if (!targetGroup) return false;
 
-      const updatedReg = globalReg.map(g => g.id === targetGroup.id ? updatedGroup : g);
-      localStorage.setItem('unifi_global_registry', JSON.stringify(updatedReg));
+      setGroups(prev => {
+        if (prev.some(g => g.id === targetGroup.id)) return prev;
+        return [...prev, targetGroup];
+      });
+
+      addNotification('Joined Group', `You have successfully joined "${targetGroup.name}" using invite code.`, 'payment');
+      return true;
+    } catch {
+      return false;
     }
-
-    setGroups(prev => {
-      if (prev.some(g => g.id === targetGroup.id)) return prev;
-      const updated = [...prev, updatedGroup];
-      saveItem('unifi_groups', updated);
-      return updated;
-    });
-
-    addNotification('Joined Group', `You have successfully joined "${targetGroup.name}" using invite code.`, 'payment');
-    return true;
   };
 
   const addExpenseToGroup = (groupId: string, expenseData: Omit<Expense, 'id' | 'date' | 'time'>) => {
@@ -333,13 +309,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setGroups(prev => {
       const updated = prev.map(group => {
         if (group.id === groupId) {
-          // If expense was paid by user or user owes, we add to financial transactions
           const myShareObj = newExpense.splits.find(s => s.memberId === 'me');
           const myShare = myShareObj ? myShareObj.amount : 0;
           const userIsPayer = newExpense.payerId === 'me';
           
           if (userIsPayer && myShare < newExpense.amount) {
-            // User paid, friends owe. Let's record personal cash outflow but mark split
             addPersonalTransaction({
               amount: newExpense.amount,
               description: `Paid for ${newExpense.description} (Group: ${group.name})`,
@@ -348,8 +322,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               groupName: group.name
             });
           } else if (!userIsPayer && myShare > 0) {
-            // Friends paid, user owes.
-            // Recorded as pending transaction.
             addPersonalTransaction({
               amount: myShare,
               description: `Owe for ${newExpense.description} (Group: ${group.name})`,
@@ -359,7 +331,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             });
           }
 
-          // Trigger a notification
           const payerName = group.members.find(m => m.id === newExpense.payerId)?.name || 'Someone';
           addNotification(
             'New Group Expense',
@@ -374,7 +345,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         return group;
       });
-      saveItem('unifi_groups', updated);
+      
+      // Sync locally and cloud asynchronously
+      dbService.syncExpenseRemote(groupId, newExpense);
       return updated;
     });
   };
@@ -434,7 +407,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         return group;
       });
-      saveItem('unifi_groups', updated);
+      
+      // Sync locally and cloud asynchronously
+      dbService.syncExpenseRemote(groupId, settlementExpense);
       return updated;
     });
   };
@@ -577,7 +552,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updateBudgetConfig = (config: Partial<BudgetConfig>) => {
     setBudgetConfig(prev => {
       const updated = { ...prev, ...config };
-      saveItem('unifi_budget', updated);
+      dbService.syncBudgetConfigRemote(user?.email || 'user@unifi.pk', updated);
       return updated;
     });
     addNotification('Budget Updated', 'Your monthly pocket money settings and spending allocations have been saved.', 'budget');
@@ -638,7 +613,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         combined.goal
       );
       const updated = { ...combined, ...targets };
-      saveItem('unifi_user', updated);
+      dbService.syncUserProfile(updated);
       return updated;
     });
     addNotification('Profile Saved', 'Your physiological profile and daily nutritional targets have been recalculated.', 'health');
@@ -660,7 +635,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setFoodLogs(prev => {
       const updated = [newLog, ...prev];
-      saveItem('unifi_food_logs', updated);
+      dbService.syncFoodLogRemote(user?.email || 'user@unifi.pk', newLog);
       return updated;
     });
 
