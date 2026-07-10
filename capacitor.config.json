@@ -1,0 +1,6 @@
+{
+  "appId": "com.unifi.app",
+  "appName": "UniFi",
+  "webDir": "dist",
+  "bundledWebRuntime": false
+}

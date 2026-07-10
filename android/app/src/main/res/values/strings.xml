@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">UniFi</string>
+    <string name="title_activity_main">UniFi</string>
+    <string name="package_name">com.unifi.app</string>
+    <string name="custom_url_scheme">com.unifi.app</string>
+</resources>
